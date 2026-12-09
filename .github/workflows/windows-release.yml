@@ -1,0 +1,44 @@
+name: Publish Windows executable
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        default: v1.0.0
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and verify Windows startup
+        shell: powershell
+        run: |
+          .\Build-Exe.ps1
+          $exe = Join-Path $PWD.Path 'dist\Injikawa.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList '--verify' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Executable startup validation failed: $($process.ExitCode)" }
+          "$( (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() )  Injikawa.exe" |
+            Set-Content -LiteralPath .\dist\SHA256SUMS.txt -Encoding ASCII
+      - name: Publish release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a tag like v1.0.0.' }
+          gh release create $env:RELEASE_TAG .\dist\Injikawa.exe .\dist\SHA256SUMS.txt `
+            --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest `
+            --title "Injikawa $env:RELEASE_TAG" `
+            --notes 'Windows: download Injikawa.exe and double-click. Includes task reminders and character settings. This executable is unsigned.'
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed.' }

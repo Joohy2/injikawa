@@ -1,10 +1,11 @@
-﻿param([switch]$OpenOnStart, [switch]$OpenTasks)
+﻿param([switch]$OpenOnStart, [switch]$OpenTasks, [switch]$VerifyStartup)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http
 . (Join-Path $PSScriptRoot 'LocalModel.ps1')
 
 $instanceName = 'Local\Injikawa.Desktop'
+if ($VerifyStartup) { $instanceName += '.Verify.' + [guid]::NewGuid().ToString('N') }
 $showSignal = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, ($instanceName + '.Show'))
 $newInstance = $false
 $instance = [Threading.Mutex]::new($true, $instanceName, [ref]$newInstance)
@@ -665,5 +666,14 @@ $pet.Add_ContentRendered({
     if ($OpenTasks) { $tabs.SelectedIndex = 1 }
     if ($OpenOnStart -or $OpenTasks) { Show-Chat }
     Check-TaskReminders
+    if ($env:INJIKAWA_START_READY) {
+        try {
+            $ready = [Threading.EventWaitHandle]::OpenExisting($env:INJIKAWA_START_READY)
+            try { [void]$ready.Set() } finally { $ready.Dispose() }
+        } catch [Threading.WaitHandleCannotBeOpenedException] { }
+    }
 })
-try { [void]$app.Run($pet) } finally { $instance.ReleaseMutex(); $instance.Dispose(); $showSignal.Dispose() }
+try {
+    if ($VerifyStartup) { return }
+    [void]$app.Run($pet)
+} finally { $instance.ReleaseMutex(); $instance.Dispose(); $showSignal.Dispose() }

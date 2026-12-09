@@ -4,9 +4,16 @@ Windows에서 할 일과 알림을 관리하는 데스크톱 위젯. 실행하�
 
 ## 실행하기
 
-1. 저장소에서 **Code → Download ZIP**으로 받고 **모두 압축 풀기**를 해요. 압축을 푼 폴더에서 `Launch.cmd`를 더블클릭하거나, 그 폴더에서 PowerShell을 열고 `.\Launch.cmd`를 실행해요. Windows에 포함된 Windows PowerShell 5.1을 사용해요.
-2. 화면의 초록색 말풍선을 눌러 창을 열어요. 직접 할 일을 추가하거나 알림을 설정하는 데에는 AI 연결이 필요 없어요.
+1. [**Windows용 Injikawa.exe 다운로드**](https://github.com/Joohy2/injikawa/releases/latest/download/Injikawa.exe)
+2. 받은 `Injikawa.exe`를 더블클릭해요. 압축을 풀거나 PowerShell 창을 열 필요 없이 할 일 창이 열려요. 할 일과 알림에는 AI 연결이 필요 없어요.
 3. Codex 대화는 설치된 Codex CLI와 각자의 ChatGPT 로그인을 사용해요. 로컬 모드와 채팅으로 할 일 추가 기능을 쓰려면 Ollama를 설치하고 `ollama pull qwen3:4b`로 모델을 받아요.
+
+실행 파일은 Windows에 포함된 Windows PowerShell 5.1을 백그라운드에서 사용하고, 프로그램 파일과 사용자 설정은 `%LOCALAPPDATA%\Injikawa`에 둬요. 첫 배포 실행 파일에는 코드 서명이 없어요.
+
+### 소스에서 실행하거나 빌드하기
+
+- **Code → Download ZIP**으로 내려받아 모두 압축을 푼 뒤 `Launch.cmd`를 더블클릭하면 소스 버전을 실행할 수 있어요.
+- Windows PowerShell에서 `.\Build-Exe.ps1`을 실행하면 `dist\Injikawa.exe`가 만들어져요.
 
 ### 창이 안 열리면
 
@@ -16,7 +23,7 @@ Windows에서 할 일과 알림을 관리하는 데스크톱 위젯. 실행하�
 
 ## 할 일 알림
 
-새 할 일을 적고 **알림 설정**을 켜서 날짜와 시각을 고르세요. 이미 추가한 할 일은 항목 옆 **수정** 버튼으로 제목과 알림을 바꿀 수 있어요. 알림을 끄려면 편집 중에 **알림 설정**을 끄고 저장하세요.
+새 할 일을 적고 **알림 설정**을 켜서 날짜와 시각을 고르세요. 이미 추가한 할 일은 항목 옆 **알림** 버튼에서 바로 날짜와 시간을 설정할 수 있어요. 알림을 끄려면 **알림 설정**을 끄고 저장하세요. **수정**에서는 제목도 바꿀 수 있어요.
 
 할 일 카드나 왼쪽 **≡**를 누른 채 끌어서 순서를 바꿀 수 있어요. **⋯** 메뉴의 **중요 표시**는 순서를 바꾸지 않아요.
 

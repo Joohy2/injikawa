@@ -59,6 +59,7 @@ function Reset-TaskFields {
     $script:editingTaskId = $null
     $taskSave.Content = '추가'
     $taskCancelEdit.Visibility = 'Collapsed'
+    $taskTitle.IsReadOnly = $false
     $taskTitle.Clear()
     $taskDate.SelectedDate = $null
     $taskTime.Clear()
@@ -66,14 +67,15 @@ function Reset-TaskFields {
     if ($taskTitle.IsVisible) { [void]$taskTitle.Focus() }
 }
 
-function Edit-Task([string]$Id) {
+function Edit-Task([string]$Id, [switch]$ReminderOnly) {
     $item = $script:tasks | Where-Object id -eq $Id | Select-Object -First 1
     if (-not $item) { return }
     $script:editingTaskId = $Id
     $taskTitle.Text = $item.title
+    $taskTitle.IsReadOnly = $ReminderOnly.IsPresent
     $taskSave.Content = '저장'
     $taskCancelEdit.Visibility = 'Visible'
-    $taskReminderToggle.IsChecked = [bool]$item.dueUtc
+    $taskReminderToggle.IsChecked = $ReminderOnly.IsPresent -or [bool]$item.dueUtc
     $taskDate.SelectedDate = $null
     $taskTime.Clear()
     if ($item.dueUtc) {
@@ -82,8 +84,12 @@ function Edit-Task([string]$Id) {
         $taskTime.Text = $localDue.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
     }
     $taskStatus.Text = ''
-    [void]$taskTitle.Focus()
-    $taskTitle.SelectAll()
+    if ($ReminderOnly) {
+        [void]$taskDate.Focus()
+    } else {
+        [void]$taskTitle.Focus()
+        $taskTitle.SelectAll()
+    }
 }
 
 function Get-TaskReminderFromFields([string]$PreviousDue) {
@@ -375,6 +381,20 @@ function Render-Tasks {
         $edit.Add_Click({ param($control, $event) Edit-Task $control.Tag })
         [Windows.Controls.DockPanel]::SetDock($edit, 'Right')
         [void]$row.Children.Add($edit)
+        $alarm = [Windows.Controls.Button]::new()
+        $alarm.Tag = $item.id
+        $alarm.Content = '알림'
+        $alarm.Padding = $edit.Padding
+        $alarm.Margin = $edit.Margin
+        $alarm.FontSize = $edit.FontSize
+        $alarm.Foreground = $muted
+        $alarm.Background = $inactiveBackground
+        $alarm.VerticalAlignment = 'Top'
+        $alarm.ToolTip = '이 할 일의 알림 설정'
+        [Windows.Automation.AutomationProperties]::SetName($alarm, "알림 설정: $($item.title)")
+        $alarm.Add_Click({ param($control, $event) Edit-Task $control.Tag -ReminderOnly })
+        [Windows.Controls.DockPanel]::SetDock($alarm, 'Right')
+        [void]$row.Children.Add($alarm)
         $content = [Windows.Controls.StackPanel]::new()
         $content.VerticalAlignment = 'Center'
         $label = [Windows.Controls.TextBlock]::new()
