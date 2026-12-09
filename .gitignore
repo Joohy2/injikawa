@@ -1,0 +1,12 @@
+/Appearance.json
+/Tasks.json
+/CodexMessages.json
+/CodexThread.txt
+/CodexProject/
+/auth.json
+/.env*
+*.bak
+*.log
+*.tmp
+/Injikawa.png
+/CharacterImage.dat
