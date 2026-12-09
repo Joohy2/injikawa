@@ -4,9 +4,15 @@ Windows에서 할 일과 알림을 관리하는 데스크톱 위젯. 실행하�
 
 ## 실행하기
 
-1. 저장소를 내려받은 뒤, 쓰기 가능한 폴더에서 `Launch.cmd`를 실행해요. Windows에 포함된 Windows PowerShell 5.1을 사용해요.
+1. 저장소에서 **Code → Download ZIP**으로 받고 **모두 압축 풀기**를 해요. 압축을 푼 폴더에서 `Launch.cmd`를 더블클릭하거나, 그 폴더에서 PowerShell을 열고 `.\Launch.cmd`를 실행해요. Windows에 포함된 Windows PowerShell 5.1을 사용해요.
 2. 화면의 초록색 말풍선을 눌러 창을 열어요. 직접 할 일을 추가하거나 알림을 설정하는 데에는 AI 연결이 필요 없어요.
 3. Codex 대화는 설치된 Codex CLI와 각자의 ChatGPT 로그인을 사용해요. 로컬 모드와 채팅으로 할 일 추가 기능을 쓰려면 Ollama를 설치하고 `ollama pull qwen3:4b`로 모델을 받아요.
+
+### 창이 안 열리면
+
+- PowerShell에서 `Get-ChildItem .\Launch.cmd, .\Injikawa.ps1`로 두 파일이 현재 폴더에 있는지 확인해요. 폴더가 다르면 압축을 푼 폴더로 이동한 뒤 실행해요.
+- 오류가 안 보이면 `.\Launch.cmd --diagnose`를 실행해서 오류 첫 줄을 확인해요.
+- 오류에 `not digitally signed` 또는 `PSSecurityException`이 나온다면 다운로드한 파일이 차단됐을 수 있어요. 출처와 코드를 확인한 GitHub ZIP에 한해, 탐색기에서 ZIP을 오른쪽 클릭해 **속성 → 차단 해제**가 보이면 선택하고 새 폴더에 다시 압축을 풀어요. 회사 PC 정책으로 스크립트 실행이 제한된다면 관리자에게 문의해요. [Microsoft의 실행 정책 설명](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies)
 
 ## 할 일 알림
 
