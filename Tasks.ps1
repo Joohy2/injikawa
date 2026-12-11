@@ -402,7 +402,26 @@ function Render-Tasks {
         $label.TextWrapping = 'Wrap'
         $label.Foreground = if ($item.done) { $muted } else { $textColor }
         if ($item.done) { $label.TextDecorations = [Windows.TextDecorations]::Strikethrough } else { $label.FontWeight = 'SemiBold' }
-        [void]$content.Children.Add($label)
+        $details = [Windows.Controls.Button]::new()
+        $details.Tag = $item.id
+        $details.Content = $label
+        $details.Padding = [Windows.Thickness]::new(0)
+        $details.Background = [Windows.Media.Brushes]::Transparent
+        $details.HorizontalAlignment = 'Left'
+        $details.ToolTip = '메모와 작업 단계 열기'
+        [Windows.Automation.AutomationProperties]::SetName($details, "할 일 상세: $($item.title)")
+        $details.Add_Click({ param($button, $event) Open-TaskDetails $button.Tag })
+        [void]$content.Children.Add($details)
+        $steps = @($item.steps | Where-Object { $_ -and $_.title })
+        if ($steps.Count -or $item.notes) {
+            $summary = [Windows.Controls.TextBlock]::new()
+            $finished = @($steps | Where-Object done).Count
+            $summary.Text = if ($steps.Count) { "단계 $finished/$($steps.Count) 완료" } else { '메모 있음' }
+            $summary.Foreground = $muted
+            $summary.FontSize = 11
+            $summary.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+            [void]$content.Children.Add($summary)
+        }
         if ($item.important) {
             $badge = [Windows.Controls.TextBlock]::new()
             $badge.Text = '● 중요'
@@ -426,6 +445,223 @@ function Render-Tasks {
         [void]$taskPanel.Children.Add($card)
     }
     $taskScroll.ScrollToVerticalOffset($offset)
+}
+
+function Save-TaskDetails([string]$Id, [string]$Notes, [object[]]$Steps) {
+    if ($Notes.Length -gt 10000 -or $Steps.Count -gt 50) { throw '메모는 10,000자, 작업 단계는 50개까지 저장할 수 있어.' }
+    if (-not ($script:tasks | Where-Object id -eq $Id)) { throw '이 할 일을 찾을 수 없어.' }
+    $stepsToSave = @(
+        foreach ($step in $Steps) {
+            $title = ([string]$step.title).Trim()
+            if ($title.Length -gt 200) { throw '각 작업 단계는 200자 이내로 적어 줘.' }
+            if ($title) { [pscustomobject]@{ title = $title; done = [bool]$step.done } }
+        }
+    )
+    $next = @(
+        foreach ($item in $script:tasks) {
+            if ($item.id -eq $Id) {
+                $item = $item.PSObject.Copy()
+                $item | Add-Member -NotePropertyName notes -NotePropertyValue $Notes -Force
+                $item | Add-Member -NotePropertyName steps -NotePropertyValue $stepsToSave -Force
+            }
+            $item
+        }
+    )
+    Save-Tasks $next
+    Render-Tasks
+}
+
+function Update-TaskStepRows($Panel) {
+    $done = 0
+    for ($i = 0; $i -lt $Panel.Children.Count; $i++) {
+        $row = $Panel.Children[$i].Tag
+        $row.Check.Content = ('{0}.' -f ($i + 1))
+        $row.Up.IsEnabled = $i -gt 0
+        $row.Down.IsEnabled = $i -lt ($Panel.Children.Count - 1)
+        if ($row.Check.IsChecked) { $done++ }
+    }
+    if ($Panel.Tag) {
+        $count = $Panel.Children.Count
+        $Panel.Tag.Progress.Text = "$done/$count 완료"
+        $Panel.Tag.Empty.Visibility = if ($count) { 'Collapsed' } else { 'Visible' }
+    }
+}
+
+function Add-TaskStepRow($Panel, [string]$Title, [bool]$Done) {
+    $row = [Windows.Controls.DockPanel]::new()
+    $row.Margin = [Windows.Thickness]::new(0, 0, 0, 5)
+    $check = [Windows.Controls.CheckBox]::new()
+    $check.IsChecked = $Done
+    $check.Tag = $Panel
+    $check.Add_Click({ param($control, $event) Update-TaskStepRows $control.Tag })
+    $check.MinWidth = 48
+    $check.VerticalAlignment = 'Center'
+    [void]$row.Children.Add($check)
+    $field = [Windows.Controls.TextBox]::new()
+    $field.Text = $Title
+    $field.MaxLength = 200
+    $field.Padding = [Windows.Thickness]::new(4)
+    [Windows.Automation.AutomationProperties]::SetName($field, '작업 단계 내용')
+    $row.Tag = @{ Check = $check; Field = $field }
+    foreach ($action in @(@{ Name = 'Remove'; Icon = '×'; Tip = '단계 삭제'; Offset = 0 }, @{ Name = 'Down'; Icon = '↓'; Tip = '아래로 이동'; Offset = 1 }, @{ Name = 'Up'; Icon = '↑'; Tip = '위로 이동'; Offset = -1 })) {
+        $button = [Windows.Controls.Button]::new()
+        $button.Content = $action.Icon
+        $button.ToolTip = $action.Tip
+        $button.Width = 28
+        $button.Margin = [Windows.Thickness]::new(4, 0, 0, 0)
+        $button.Tag = @{ Row = $row; Panel = $Panel; Offset = $action.Offset }
+        $row.Tag[$action.Name] = $button
+        [Windows.Automation.AutomationProperties]::SetName($button, $action.Tip)
+        [Windows.Controls.DockPanel]::SetDock($button, 'Right')
+        $button.Add_Click({
+            param($control, $event)
+            $info = $control.Tag
+            $index = $info.Panel.Children.IndexOf($info.Row)
+            $target = $index + $info.Offset
+            if ($index -lt 0 -or $target -lt 0 -or $target -ge $info.Panel.Children.Count) { return }
+            $info.Panel.Children.RemoveAt($index)
+            if ($info.Offset) { $info.Panel.Children.Insert($target, $info.Row) }
+            Update-TaskStepRows $info.Panel
+        })
+        [void]$row.Children.Add($button)
+    }
+    [void]$row.Children.Add($field)
+    [void]$Panel.Children.Add($row)
+    Update-TaskStepRows $Panel
+    return $field
+}
+
+function New-TaskDetailsWindow($Item) {
+    $dialog = New-Window @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="할 일 상세" Width="520" MinHeight="340" SizeToContent="Height" WindowStartupLocation="CenterOwner" WindowStyle="None"
+        ResizeMode="NoResize" AllowsTransparency="True" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontFamily="Segoe UI, Malgun Gothic" FontSize="13" Background="Transparent" Foreground="#223C35">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="#214D41"/>
+            <Setter Property="Background" Value="#E7F0EC"/>
+            <Setter Property="MinHeight" Value="29"/>
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ButtonSurface" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonSurface" Property="Opacity" Value="0.8"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonSurface" Property="Opacity" Value="0.4"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="#223C35"/>
+            <Setter Property="Background" Value="#F7FAF9"/>
+            <Setter Property="BorderBrush" Value="#DCE8E2"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+    </Window.Resources>
+    <Border Background="#FAFCFB" BorderBrush="#D4E2DB" BorderThickness="1" CornerRadius="18">
+        <Grid Margin="18,14,18,15">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,12">
+                <Button x:Name="DetailClose" DockPanel.Dock="Right" Content="×" Width="29" Padding="0" FontSize="17" VerticalAlignment="Top" AutomationProperties.Name="상세 창 닫기"/>
+                <StackPanel x:Name="DetailHeader" Margin="0,0,10,0" Background="Transparent">
+                    <TextBlock Text="할 일 상세" Foreground="#537366" FontSize="12" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="DetailTitle" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="58" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                </StackPanel>
+            </DockPanel>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                    <Border Background="White" BorderBrush="#DFEBE5" BorderThickness="1" CornerRadius="12" Padding="11" Margin="0,0,0,9">
+                        <StackPanel>
+                            <TextBlock Text="메모" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <Grid>
+                                <TextBox x:Name="DetailNotes" MinHeight="84" MaxHeight="155" MaxLength="10000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8,6" AutomationProperties.Name="할 일 메모"/>
+                                <TextBlock Text="기억할 내용이나 참고 링크를 적어 둬." Margin="10,8" Foreground="#677C74" IsHitTestVisible="False">
+                                    <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DetailNotes}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="White" BorderBrush="#DFEBE5" BorderThickness="1" CornerRadius="12" Padding="11">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button x:Name="DetailAddStep" DockPanel.Dock="Right" Content="+ 단계 추가"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="작업 단계" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Border Background="#E7F2EC" CornerRadius="6" Padding="7,2" Margin="8,0,0,0">
+                                        <TextBlock x:Name="DetailProgress" Foreground="#276651" FontSize="11"/>
+                                    </Border>
+                                </StackPanel>
+                            </DockPanel>
+                            <StackPanel x:Name="DetailSteps"/>
+                            <Border x:Name="DetailEmptySteps" Background="#F2F7F4" CornerRadius="8" Padding="10,9">
+                                <TextBlock Text="첫 단계를 추가하고, 끝낸 단계에 체크해 봐." Foreground="#567167" TextWrapping="Wrap"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+            <DockPanel Grid.Row="2" Margin="0,12,0,0">
+                <Button x:Name="DetailSave" DockPanel.Dock="Right" Content="저장" Background="#206650" Foreground="White" FontWeight="SemiBold" Padding="17,5" Margin="6,0,0,0"/>
+                <Button DockPanel.Dock="Right" Content="취소" Padding="15,5" IsCancel="True"/>
+                <TextBlock x:Name="DetailStatus" Foreground="#925310" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+        </Grid>
+    </Border>
+</Window>
+'@
+    $area = [Windows.SystemParameters]::WorkArea
+    $dialog.Width = [Math]::Min($dialog.Width, $area.Width)
+    $dialog.MaxHeight = [Math]::Min(580, $area.Height)
+    $dialog.MinHeight = [Math]::Min($dialog.MinHeight, $dialog.MaxHeight)
+    $dialog.Tag = $Item.id
+    $dialog.FindName('DetailTitle').Text = $Item.title
+    $dialog.FindName('DetailNotes').Text = [string]$Item.notes
+    $panel = $dialog.FindName('DetailSteps')
+    $panel.Tag = @{ Progress = $dialog.FindName('DetailProgress'); Empty = $dialog.FindName('DetailEmptySteps') }
+    foreach ($step in $Item.steps) {
+        if ($step -and $step.title) { [void](Add-TaskStepRow $panel $step.title ([bool]$step.done)) }
+    }
+    Update-TaskStepRows $panel
+    $dialog.FindName('DetailClose').Add_Click({ param($control, $event) [Windows.Window]::GetWindow($control).Close() })
+    $dialog.FindName('DetailHeader').Add_MouseLeftButtonDown({ param($control, $event) [Windows.Window]::GetWindow($control).DragMove() })
+    $dialog.FindName('DetailAddStep').Add_Click({
+        param($control, $event)
+        $window = [Windows.Window]::GetWindow($control)
+        $stepsPanel = $window.FindName('DetailSteps')
+        if ($stepsPanel.Children.Count -ge 50) { $window.FindName('DetailStatus').Text = '작업 단계는 50개까지 넣을 수 있어.'; return }
+        $field = Add-TaskStepRow $stepsPanel '' $false
+        [void]$field.Focus()
+        $field.BringIntoView()
+    })
+    $dialog.FindName('DetailSave').Add_Click({
+        param($control, $event)
+        $window = [Windows.Window]::GetWindow($control)
+        $steps = @(
+            foreach ($row in $window.FindName('DetailSteps').Children) {
+                @{ title = $row.Tag.Field.Text; done = [bool]$row.Tag.Check.IsChecked }
+            }
+        )
+        try {
+            Save-TaskDetails $window.Tag $window.FindName('DetailNotes').Text $steps
+            $window.DialogResult = $true
+        } catch { $window.FindName('DetailStatus').Text = '상세 내용을 저장하지 못했어. ' + $_.Exception.Message }
+    })
+    return $dialog
+}
+
+function Open-TaskDetails([string]$Id) {
+    $item = $script:tasks | Where-Object id -eq $Id | Select-Object -First 1
+    if (-not $item) { return }
+    $dialog = New-TaskDetailsWindow $item
+    $dialog.Owner = $chat
+    [void]$dialog.ShowDialog()
 }
 
 function Check-TaskReminders {
