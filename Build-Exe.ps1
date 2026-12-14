@@ -10,7 +10,7 @@ if (-not [IO.File]::Exists($compiler)) { throw '.NET Framework C# compiler was n
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
 $arguments = @('/nologo', '/target:winexe', '/optimize+', '/reference:System.Windows.Forms.dll', "/out:$target")
-foreach ($name in @('Injikawa.ps1', 'LocalModel.ps1', 'Tasks.ps1', 'ChatTasks.ps1', 'WindowsControls.ps1', 'CodexBridge.ps1')) {
+foreach ($name in @('Injikawa.ps1', 'LocalModel.ps1', 'Tasks.ps1', 'ChatTasks.ps1', 'WindowsControls.ps1', 'CodexBridge.ps1', 'Schedule.ps1')) {
     $arguments += '/resource:' + (Join-Path $PSScriptRoot $name) + ',' + $name
 }
 $arguments += Join-Path $PSScriptRoot 'InjikawaLauncher.cs'

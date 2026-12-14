@@ -1,5 +1,6 @@
 /Appearance.json
 /Tasks.json
+/Schedule.json
 /CodexMessages.json
 /CodexThread.txt
 /CodexProject/
@@ -9,5 +10,7 @@
 *.log
 *.tmp
 /Injikawa.png
+/Injikawa.AfterHours.png
+/LastPetGreeting.txt
 /CharacterImage.dat
 /dist/

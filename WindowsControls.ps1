@@ -4,6 +4,73 @@ $characterNameField = $chat.FindName('CharacterName')
 $characterStatus = $chat.FindName('CharacterStatus')
 $script:characterName = '인직카와'
 $script:useCustomCharacterImage = $false
+$script:characterTray = $null
+$script:characterTrayIcon = $null
+
+function Update-CharacterTray {
+    if (-not $script:characterTray -or -not $image.Source) { return }
+    $visual = [Windows.Media.DrawingVisual]::new()
+    $drawing = $visual.RenderOpen()
+    try {
+        $scale = 32 / [Math]::Max($image.Source.Width, $image.Source.Height)
+        $width = $image.Source.Width * $scale
+        $height = $image.Source.Height * $scale
+        $drawing.DrawImage($image.Source, [Windows.Rect]::new((32 - $width) / 2, (32 - $height) / 2, $width, $height))
+    } finally { $drawing.Close() }
+    $bitmap = [Windows.Media.Imaging.RenderTargetBitmap]::new(32, 32, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $payload = [IO.MemoryStream]::new()
+    $stream = [IO.MemoryStream]::new()
+    $writer = [IO.BinaryWriter]::new($stream)
+    try {
+        $png.Save($payload)
+        # ICO header plus one 32px PNG image.
+        $writer.Write([byte[]](0,0,1,0,1,0,32,32,0,0,1,0,32,0))
+        $writer.Write([int]$payload.Length)
+        $writer.Write([int]22)
+        $writer.Write($payload.ToArray())
+        $stream.Position = 0
+        $sourceIcon = [Drawing.Icon]::new($stream)
+        try { $icon = $sourceIcon.Clone() } finally { $sourceIcon.Dispose() }
+        $script:characterTray.Text = $script:characterName
+        $script:characterTray.Icon = $icon
+        if ($script:characterTrayIcon) { $script:characterTrayIcon.Dispose() }
+        $script:characterTrayIcon = $icon
+    } finally { $writer.Dispose(); $payload.Dispose() }
+}
+
+function Open-CharacterFromTray {
+    if (-not $pet.IsVisible) { $pet.Show() }
+    Show-Chat
+}
+
+function Start-CharacterTray {
+    $script:characterTray = [Windows.Forms.NotifyIcon]::new()
+    $menu = [Windows.Forms.ContextMenuStrip]::new()
+    $menu.Items.Add('인직카와 열기').Add_Click({ Open-CharacterFromTray })
+    $menu.Items.Add('일정 열기').Add_Click({ $tabs.SelectedItem = $scheduleTab; Open-CharacterFromTray })
+    $menu.Items.Add('종료').Add_Click({ $pet.Close() })
+    $script:characterTray.ContextMenuStrip = $menu
+    $script:characterTray.Add_MouseClick({
+        param($sender, $event)
+        if ($event.Button -eq [Windows.Forms.MouseButtons]::Left) { Open-CharacterFromTray }
+    })
+    try { Update-CharacterTray }
+    catch { $script:characterTray.Icon = [Drawing.SystemIcons]::Application }
+    $script:characterTray.Visible = $true
+}
+
+function Stop-CharacterTray {
+    if ($script:characterTray) {
+        $script:characterTray.Visible = $false
+        $script:characterTray.ContextMenuStrip.Dispose()
+        $script:characterTray.Dispose()
+        $script:characterTray = $null
+    }
+    if ($script:characterTrayIcon) { $script:characterTrayIcon.Dispose(); $script:characterTrayIcon = $null }
+}
 $fontChoice = $chat.FindName('FontChoice')
 $petChoice = $chat.FindName('PetChoice')
 $windowChoice = $chat.FindName('WindowChoice')
@@ -13,6 +80,9 @@ $resizeBottomRight = $chat.FindName('ResizeBottomRight')
 $script:chatWidth = 384.0
 $script:chatHeight = 388.0
 $script:chatExpanded = $false
+$script:plannerWidth = 0.0
+$script:plannerHeight = 0.0
+$script:summaryOrder = @()
 $script:changingWindowChoice = $false
 $fontChoice.SelectedIndex = 1
 $petChoice.SelectedIndex = 1
@@ -29,6 +99,11 @@ if ([IO.File]::Exists($settingsPath)) {
             $script:chatWidth = [double]$settings.width
             $script:chatHeight = [double]$settings.height
             $windowChoice.SelectedIndex = 3
+        }
+        $script:summaryOrder = @($settings.summaryOrder)
+        if ($settings.plannerWidth -ge 320 -and $settings.plannerHeight -ge 300) {
+            $script:plannerWidth = [double]$settings.plannerWidth
+            $script:plannerHeight = [double]$settings.plannerHeight
         }
         if ($settings.provider -eq 'Ollama') { $providerChoice.SelectedIndex = 1 }
         $savedName = ([string]$settings.characterName).Trim()
@@ -51,6 +126,7 @@ function Set-CharacterName([string]$Name) {
     $chat.FindName('ChatTitle').Text = $name
     $chat.Title = "$name 채팅"
     $pet.Title = $name
+    if ($script:characterTray) { $script:characterTray.Text = $name }
     [Windows.Automation.AutomationProperties]::SetName($image, "$name 캐릭터")
     [Windows.Automation.AutomationProperties]::SetName($openCodexThread, "$name 대화 열기")
     foreach ($bubble in $messages.Children) {
@@ -80,6 +156,108 @@ function ConvertTo-CharacterImage([byte[]]$Bytes) {
     } finally { $stream.Dispose() }
 }
 
+# Workday speech is local to the pet and separate from chat and saved tasks.
+$script:petGreetings = @{
+    '09:00' = '오 오늘도 활기차버리고'
+    '11:50' = '식사 맛있게 하고~'
+    '17:50' = '오 퇴근준비 하시고~'
+}
+$script:greetingStampPath = Join-Path $PSScriptRoot 'LastPetGreeting.txt'
+$script:lastPetGreeting = ''
+try {
+    if ([IO.File]::Exists($script:greetingStampPath)) {
+        $script:lastPetGreeting = [IO.File]::ReadAllText($script:greetingStampPath).Trim()
+    }
+} catch { }
+
+$petSpeech = [Windows.Markup.XamlReader]::Parse(@'
+<Popup xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+       Placement="Top" StaysOpen="True" AllowsTransparency="True" PopupAnimation="Fade"
+       Focusable="False" IsHitTestVisible="False">
+  <Grid Margin="4" UseLayoutRounding="True" IsHitTestVisible="False">
+    <Grid.Effect><DropShadowEffect BlurRadius="8" Color="#5C5C76" Opacity="0.16" ShadowDepth="1"/></Grid.Effect>
+    <Border x:Name="SpeechCard" Padding="15,10" CornerRadius="16" Background="#FFFFFD" BorderBrush="#CDD5F2" BorderThickness="1" Margin="0,0,0,9">
+      <TextBlock x:Name="SpeechLine" FontFamily="Malgun Gothic" FontSize="14" FontWeight="SemiBold"
+                 Foreground="#35374C" TextOptions.TextFormattingMode="Display"/>
+    </Border>
+    <Path x:Name="SpeechTip" Data="M 0,0 L 9,10 L 18,0" Stroke="#CDD5F2" Fill="#FFFFFD"
+          StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
+  </Grid>
+</Popup>
+'@)
+$petSpeech.PlacementTarget = $image
+$speechTimer = [Windows.Threading.DispatcherTimer]::new()
+$speechTimer.Interval = [TimeSpan]::FromSeconds(15)
+$speechTimer.Add_Tick({ Hide-PetGreeting })
+
+function Hide-PetGreeting {
+    $speechTimer.Stop()
+    $petSpeech.IsOpen = $false
+}
+
+function Show-PetGreeting([string]$Line) {
+    Hide-PetGreeting
+    $petSpeech.FindName('SpeechLine').Text = $Line
+    # Measure the line before opening. A previously closed Popup can retain its old size.
+    $lineControl = $petSpeech.FindName('SpeechLine')
+    $lineControl.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    $card = $petSpeech.FindName('SpeechCard')
+    $width = $lineControl.DesiredSize.Width + $card.Padding.Left + $card.Padding.Right + $card.BorderThickness.Left + $card.BorderThickness.Right + $petSpeech.Child.Margin.Left + $petSpeech.Child.Margin.Right
+    $petSpeech.HorizontalOffset = ($image.ActualWidth - $width) / 2
+    $below = $pet.Top - [Windows.SystemParameters]::WorkArea.Top -lt 64
+    $tip = $petSpeech.FindName('SpeechTip')
+    $tip.RenderTransformOrigin = [Windows.Point]::new(0.5,0.5)
+    if ($below) {
+        $petSpeech.Placement = 'Bottom'
+        $petSpeech.FindName('SpeechCard').Margin = [Windows.Thickness]::new(0,9,0,0)
+        $tip.VerticalAlignment = 'Top'
+        $tip.RenderTransform = [Windows.Media.ScaleTransform]::new(1,-1)
+    } else {
+        $petSpeech.Placement = 'Top'
+        $petSpeech.FindName('SpeechCard').Margin = [Windows.Thickness]::new(0,0,0,9)
+        $tip.VerticalAlignment = 'Bottom'
+        $tip.RenderTransform = [Windows.Media.Transform]::Identity
+    }
+    $petSpeech.IsOpen = $true
+    $speechTimer.Start()
+}
+
+function Update-PetExpression([DateTime]$Now) {
+    $source = $script:normalPetImage
+    if ($script:eveningPetImage -and ($Now.Hour -ge 18 -or $Now.Hour -lt 9)) {
+        $source = $script:eveningPetImage
+    }
+    if ($source -and $image.Source -ne $source) {
+        $image.Source = $source
+        try { Update-CharacterTray } catch { }
+    }
+}
+
+function Update-PetRoutine([DateTime]$Now) {
+    Update-PetExpression $Now
+    if (-not $pet.IsVisible -or $Now.DayOfWeek -in 'Saturday','Sunday') { return }
+    $minute = $Now.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    $line = $script:petGreetings[$minute]
+    if (-not $line) { return }
+    $stamp = $Now.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    if ($script:lastPetGreeting -eq $stamp) { return }
+    Show-PetGreeting $line
+    $script:lastPetGreeting = $stamp
+    try { [IO.File]::WriteAllText($script:greetingStampPath, $stamp) } catch { }
+}
+
+$petClock = [Windows.Threading.DispatcherTimer]::new()
+$petClock.Interval = [TimeSpan]::FromSeconds(1)
+$petClock.Add_Tick({ Update-PetRoutine ([DateTime]::Now) })
+$pet.Add_ContentRendered({
+    Update-PetRoutine ([DateTime]::Now)
+    $petClock.Start()
+})
+$pet.Add_IsVisibleChanged({ if (-not $pet.IsVisible) { Hide-PetGreeting } })
+$pet.Add_LocationChanged({ if ($petSpeech.IsOpen) { Hide-PetGreeting } })
+$pet.Add_Closed({ $petClock.Stop(); Hide-PetGreeting })
+
 function Set-CustomCharacterImage([string]$Path) {
     $bytes = Read-CharacterImageBytes $Path
     $bitmap = ConvertTo-CharacterImage $bytes
@@ -91,17 +269,26 @@ function Set-CustomCharacterImage([string]$Path) {
     } finally {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
-    $image.Source = $bitmap
+    $script:normalPetImage = $bitmap
+    $script:eveningPetImage = $null
     $script:useCustomCharacterImage = $true
+    Update-PetExpression ([DateTime]::Now)
 }
 
 function Set-DefaultCharacterImage {
     $legacyPath = Join-Path $PSScriptRoot 'Injikawa.png'
-    $image.Source = $defaultCharacterImage
+    $eveningPath = Join-Path $PSScriptRoot 'Injikawa.AfterHours.png'
+    $script:normalPetImage = $defaultCharacterImage
+    $script:eveningPetImage = $null
     if ([IO.File]::Exists($legacyPath)) {
-        try { $image.Source = ConvertTo-CharacterImage (Read-CharacterImageBytes $legacyPath) }
-        catch { }
+        try {
+            $script:normalPetImage = ConvertTo-CharacterImage (Read-CharacterImageBytes $legacyPath)
+            if ([IO.File]::Exists($eveningPath)) {
+                $script:eveningPetImage = ConvertTo-CharacterImage (Read-CharacterImageBytes $eveningPath)
+            }
+        } catch { }
     }
+    Update-PetExpression ([DateTime]::Now)
 }
 
 function Read-ChatSizePreset {
@@ -120,8 +307,14 @@ function Set-ChatPlacement {
         $chat.Top = $area.Top
         return
     }
-    $chat.Width = [Math]::Min($script:chatWidth, $area.Width)
-    $chat.Height = [Math]::Min($script:chatHeight, $area.Height)
+    $width = $script:chatWidth
+    $height = $script:chatHeight
+    if ($tabs.SelectedItem -eq $scheduleTab) {
+        $width = if ($script:plannerWidth) { $script:plannerWidth } else { [Math]::Max(1140.0, $width) }
+        $height = if ($script:plannerHeight) { $script:plannerHeight } else { [Math]::Max(750.0, $height) }
+    }
+    $chat.Width = [Math]::Min($width, $area.Width)
+    $chat.Height = [Math]::Min($height, $area.Height)
     if ([double]::IsNaN($pet.Left) -or [double]::IsNaN($pet.Top)) {
         $chat.Left = $area.Left + ($area.Width - $chat.Width) / 2
         $chat.Top = $area.Top + ($area.Height - $chat.Height) / 2
@@ -177,6 +370,9 @@ function Save-Appearance {
         font = $fontChoice.SelectedIndex
         pet = $petChoice.SelectedIndex
         window = $windowChoice.SelectedIndex
+        plannerWidth = $script:plannerWidth
+        plannerHeight = $script:plannerHeight
+        summaryOrder = $script:summaryOrder
         width = $script:chatWidth
         height = $script:chatHeight
         provider = $providerChoice.SelectedItem.Tag
@@ -189,6 +385,12 @@ function Save-Appearance {
 
 function Save-CustomChatSize {
     if ($script:chatExpanded) { return }
+    if ($tabs.SelectedItem -eq $scheduleTab) {
+        $script:plannerWidth = $chat.Width
+        $script:plannerHeight = $chat.Height
+        Save-Appearance
+        return
+    }
     $script:chatWidth = $chat.Width
     $script:chatHeight = $chat.Height
     $script:changingWindowChoice = $true
@@ -208,7 +410,11 @@ Set-ChatPlacement
 Set-CharacterName $script:characterName
 Set-DefaultCharacterImage
 if ($script:useCustomCharacterImage) {
-    try { $image.Source = ConvertTo-CharacterImage (Read-CharacterImageBytes $customCharacterPath) }
+    try {
+        $script:normalPetImage = ConvertTo-CharacterImage (Read-CharacterImageBytes $customCharacterPath)
+        $script:eveningPetImage = $null
+        Update-PetExpression ([DateTime]::Now)
+    }
     catch {
         $script:useCustomCharacterImage = $false
         $characterStatus.Text = '저장된 이미지를 읽지 못했어. 이미지를 다시 골라 줘.'

@@ -188,7 +188,7 @@ function Move-TaskTo([string]$Id, [string]$TargetId, [bool]$After) {
 
 function Clear-TaskDropIndicator {
     if ($script:taskDragIndicator) {
-        $script:taskDragIndicator.Card.BorderThickness = [Windows.Thickness]::new(1)
+        $script:taskDragIndicator.Card.BorderThickness = $script:taskDragIndicator.Thickness
         $script:taskDragIndicator.Card.BorderBrush = $script:taskDragIndicator.Brush
         $script:taskDragIndicator = $null
     }
@@ -200,7 +200,7 @@ function Enable-TaskDrag($Card) {
         param($control, $event)
         $script:taskDragStart = $null
         for ($source = $event.OriginalSource; $source -and $source -ne $control;) {
-            if ($source -is [Windows.Controls.Primitives.ButtonBase]) { return }
+            if ($source -is [Windows.Controls.Primitives.ButtonBase] -and $source.Uid -ne 'TaskDetails') { return }
             if ($source -is [Windows.FrameworkContentElement]) { $source = $source.Parent }
             elseif ($source -is [Windows.Media.Visual]) { $source = [Windows.Media.VisualTreeHelper]::GetParent($source) }
             else { break }
@@ -217,6 +217,9 @@ function Enable-TaskDrag($Card) {
         if ([Math]::Abs($point.X - $start.X) -lt [Windows.SystemParameters]::MinimumHorizontalDragDistance -and
             [Math]::Abs($point.Y - $start.Y) -lt [Windows.SystemParameters]::MinimumVerticalDragDistance) { return }
         $script:taskDragStart = $null
+        if ([Windows.Input.Mouse]::Captured -is [Windows.Controls.Button] -and [Windows.Input.Mouse]::Captured.Uid -eq 'TaskDetails') {
+            [Windows.Input.Mouse]::Captured.ReleaseMouseCapture()
+        }
         $data = [Windows.DataObject]::new($taskDragFormat, [string]$control.Tag)
         $event.Handled = $true
         try { [void][Windows.DragDrop]::DoDragDrop($control, $data, [Windows.DragDropEffects]::Move) }
@@ -233,12 +236,12 @@ function Enable-TaskDrag($Card) {
         $event.Effects = [Windows.DragDropEffects]::Move
         if (-not $script:taskDragIndicator -or $script:taskDragIndicator.Card -ne $control) {
             Clear-TaskDropIndicator
-            $script:taskDragIndicator = @{ Card = $control; Brush = $control.BorderBrush }
-            $control.BorderBrush = [Windows.Media.Brushes]::SeaGreen
+            $script:taskDragIndicator = @{ Card = $control; Brush = $control.BorderBrush; Thickness = $control.BorderThickness }
+            $control.BorderBrush = [Windows.Media.BrushConverter]::new().ConvertFromString('#93A2DC')
         }
         $control.BorderThickness = if ($event.GetPosition($control).Y -ge $control.ActualHeight / 2) {
-            [Windows.Thickness]::new(1, 0, 1, 2)
-        } else { [Windows.Thickness]::new(1, 2, 1, 0) }
+            [Windows.Thickness]::new(0, 0, 0, 2)
+        } else { [Windows.Thickness]::new(0, 2, 0, 0) }
         $now = [DateTime]::UtcNow
         if ($now -ge $script:taskDragScrollAfter) {
             $y = $event.GetPosition($taskScroll).Y
@@ -286,6 +289,15 @@ function New-TaskMenu($Item) {
     $important.IsChecked = [bool]$Item.important
     $important.Add_Click({ param($entry, $event) Set-TaskImportance $entry.Tag ([bool]$entry.IsChecked) })
     [void]$menu.Items.Add($important)
+    $plan = [Windows.Controls.MenuItem]::new()
+    $plan.Header = if ($Item.plannedDate) { '달력 날짜 변경' } else { '달력 날짜 지정' }
+    $plan.Tag = $Item.id
+    $plan.Add_Click({
+        param($entry, $event)
+        $selected = $script:tasks | Where-Object id -eq $entry.Tag | Select-Object -First 1
+        if ($selected) { Show-ScheduleEditor -Task $selected }
+    })
+    [void]$menu.Items.Add($plan)
     [void]$menu.Items.Add([Windows.Controls.Separator]::new())
     $remove = [Windows.Controls.MenuItem]::new()
     $remove.Header = '삭제'
@@ -304,41 +316,56 @@ function New-TaskMenu($Item) {
     return $menu
 }
 
+function Get-TaskDisplayTitle([string]$Title) {
+    # Imported lists can include a manual number. Preserve the saved title for editing.
+    $Title -replace '^\s*\d{1,3}[.)](?!\d)\s*(?=\S)', ''
+}
+
 function Render-Tasks {
+    if ($scheduleView -and $tabs.SelectedItem -eq $scheduleTab) { Render-Schedule }
     $offset = $taskScroll.VerticalOffset
     $taskPanel.Children.Clear()
     $visible = if ($importantOnly.IsChecked) { $script:tasks | Where-Object important } else { $script:tasks }
+    $undated = $script:onlyUnplanned -and $tabs.SelectedItem -eq $scheduleTab
+    if ($undated) { $visible = $visible | Where-Object { -not $_.plannedDate -and -not $_.dueUtc -and -not $_.done } }
     $items = @($visible | Where-Object { $_ -and -not $_.done }) + @($visible | Where-Object done)
     $taskEmpty.Visibility = if ($items.Count) { 'Collapsed' } else { 'Visible' }
     $taskScroll.Visibility = if ($items.Count) { 'Visible' } else { 'Collapsed' }
-    $taskEmptyText.Text = if ($importantOnly.IsChecked) { '중요 표시한 할 일이 없어' } else { '아직 할 일이 없어' }
+    $taskEmptyText.Text = if ($undated) { '날짜 미지정 항목이 없어' } elseif ($importantOnly.IsChecked) { '중요 표시한 할 일이 없어' } else { '아직 할 일이 없어' }
     $done = @($items | Where-Object done).Count
     $taskCounts.Text = if ($importantOnly.IsChecked) { "중요 $($items.Count)개" } else { ('남은 {0}개 · 완료 {1}개' -f ($items.Count - $done), $done) }
     if (-not $items.Count) { return }
     $color = [Windows.Media.BrushConverter]::new()
-    $borderBrush = $color.ConvertFromString('#DBE8E2')
-    $completedBackground = $color.ConvertFromString('#EFF5F2')
-    $muted = $color.ConvertFromString('#536F64')
-    $textColor = $color.ConvertFromString('#293D36')
-    $inactiveBackground = $color.ConvertFromString('#EEF4F1')
-    $importantColor = $color.ConvertFromString('#925310')
+    $borderBrush = $color.ConvertFromString('#F0F0EF')
+    $completedBackground = $color.ConvertFromString('#F4F4F2')
+    $muted = $color.ConvertFromString('#666872')
+    $textColor = $color.ConvertFromString('#303138')
+    $inactiveBackground = [Windows.Media.Brushes]::Transparent
+    $importantColor = $color.ConvertFromString('#AA5743')
+    $ordinal = 0
     foreach ($item in $items) {
+        $ordinal++
         $card = [Windows.Controls.Border]::new()
-        $card.Margin = [Windows.Thickness]::new(0, 0, 0, 6)
-        $card.Padding = [Windows.Thickness]::new(9, 7, 8, 7)
-        $card.CornerRadius = [Windows.CornerRadius]::new(10)
-        $card.BorderThickness = [Windows.Thickness]::new(1)
+        $card.Padding = [Windows.Thickness]::new(3, 9, 3, 9)
+        $card.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
         $card.BorderBrush = $borderBrush
         $card.Background = if ($item.done) { $completedBackground } else { [Windows.Media.Brushes]::White }
+        $card.Add_MouseEnter({ param($c,$e) $c.Background = [Windows.Media.BrushConverter]::new().ConvertFromString('#F7F8FD') })
+        $card.Add_MouseLeave({ param($c,$e) $c.Background = if ($c.Uid -eq 'Done') { [Windows.Media.BrushConverter]::new().ConvertFromString('#F4F4F2') } else { [Windows.Media.Brushes]::White } })
+        $card.Uid = if ($item.done) { 'Done' } else { 'Open' }
         $card.Tag = $item.id
         Enable-TaskDrag $card
         $row = [Windows.Controls.DockPanel]::new()
         $handle = [Windows.Controls.TextBlock]::new()
-        $handle.Text = '≡'
+        $handle.Text = '⠿'
+        $handle.Background = [Windows.Media.Brushes]::Transparent
+        $handle.Padding = [Windows.Thickness]::new(2,0,3,0)
+        $handle.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI Symbol')
+        $handle.FontSize = 15
         $handle.Cursor = [Windows.Input.Cursors]::SizeNS
-        $handle.Foreground = $muted
-        $handle.Margin = [Windows.Thickness]::new(0, 0, 7, 0)
-        $handle.ToolTip = '꾹 누르고 끌어서 순서 변경'
+        $handle.Foreground = $color.ConvertFromString('#A7A8AD')
+        $handle.Margin = [Windows.Thickness]::new(0, 0, 4, 0)
+        $handle.ToolTip = '끌어서 순서 변경 · 달력에 놓으면 날짜 지정'
         [Windows.Controls.DockPanel]::SetDock($handle, 'Left')
         [void]$row.Children.Add($handle)
         $check = [Windows.Controls.CheckBox]::new()
@@ -353,12 +380,14 @@ function Render-Tasks {
         [void]$row.Children.Add($check)
         $more = [Windows.Controls.Button]::new()
         $more.Content = '⋯'
-        $more.Padding = [Windows.Thickness]::new(7, 3, 7, 3)
+        $more.Padding = [Windows.Thickness]::new(3, 2, 3, 2)
+        $more.MinWidth = 20
         $more.Margin = [Windows.Thickness]::new(5, 0, 0, 0)
-        $more.FontSize = 11
+        $more.FontSize = 14
+        $more.Foreground = $color.ConvertFromString('#858792')
         $more.Background = $inactiveBackground
         $more.VerticalAlignment = 'Top'
-        $more.ToolTip = '중요 표시, 삭제'
+        $more.ToolTip = '중요 표시, 달력 날짜, 삭제'
         [Windows.Automation.AutomationProperties]::SetName($more, "할 일 메뉴: $($item.title)")
         $more.ContextMenu = New-TaskMenu $item
         $more.Add_Click({
@@ -370,11 +399,13 @@ function Render-Tasks {
         [void]$row.Children.Add($more)
         $edit = [Windows.Controls.Button]::new()
         $edit.Tag = $item.id
-        $edit.Content = '수정'
+        $edit.Content = [char]0xE70F
+        $edit.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+        $edit.ToolTip = '수정'
         $edit.Padding = $more.Padding
         $edit.Margin = $more.Margin
-        $edit.FontSize = $more.FontSize
-        $edit.Foreground = $muted
+        $edit.FontSize = 13
+        $edit.Foreground = $more.Foreground
         $edit.Background = $inactiveBackground
         $edit.VerticalAlignment = 'Top'
         [Windows.Automation.AutomationProperties]::SetName($edit, "할 일 수정: $($item.title)")
@@ -383,11 +414,12 @@ function Render-Tasks {
         [void]$row.Children.Add($edit)
         $alarm = [Windows.Controls.Button]::new()
         $alarm.Tag = $item.id
-        $alarm.Content = '알림'
+        $alarm.Content = [char]0xEA8F
+        $alarm.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
         $alarm.Padding = $edit.Padding
         $alarm.Margin = $edit.Margin
         $alarm.FontSize = $edit.FontSize
-        $alarm.Foreground = $muted
+        $alarm.Foreground = if ($item.dueUtc) { $color.ConvertFromString('#657AC8') } else { $more.Foreground }
         $alarm.Background = $inactiveBackground
         $alarm.VerticalAlignment = 'Top'
         $alarm.ToolTip = '이 할 일의 알림 설정'
@@ -398,17 +430,27 @@ function Render-Tasks {
         $content = [Windows.Controls.StackPanel]::new()
         $content.VerticalAlignment = 'Center'
         $label = [Windows.Controls.TextBlock]::new()
-        $label.Text = $item.title
+        $number = [Windows.Controls.TextBlock]::new()
+        $number.Text = "$ordinal."
+        $number.FontSize = 12
+        $number.FontWeight = 'Normal'
+        $number.Foreground = $muted
+        $number.Margin = [Windows.Thickness]::new(0, 2, 6, 0)
+        [Windows.Controls.DockPanel]::SetDock($number, 'Left')
+        [void]$row.Children.Add($number)
+        $label.Text = Get-TaskDisplayTitle $item.title
         $label.TextWrapping = 'Wrap'
+        $label.FontWeight = 'Normal'
         $label.Foreground = if ($item.done) { $muted } else { $textColor }
-        if ($item.done) { $label.TextDecorations = [Windows.TextDecorations]::Strikethrough } else { $label.FontWeight = 'SemiBold' }
+        if ($item.done) { $label.TextDecorations = [Windows.TextDecorations]::Strikethrough }
         $details = [Windows.Controls.Button]::new()
+        $details.Uid = 'TaskDetails'
         $details.Tag = $item.id
         $details.Content = $label
         $details.Padding = [Windows.Thickness]::new(0)
         $details.Background = [Windows.Media.Brushes]::Transparent
         $details.HorizontalAlignment = 'Left'
-        $details.ToolTip = '메모와 작업 단계 열기'
+        $details.ToolTip = '클릭하면 상세 보기 · 끌어서 순서 변경'
         [Windows.Automation.AutomationProperties]::SetName($details, "할 일 상세: $($item.title)")
         $details.Add_Click({ param($button, $event) Open-TaskDetails $button.Tag })
         [void]$content.Children.Add($details)
@@ -429,6 +471,14 @@ function Render-Tasks {
             $badge.FontSize = 11
             $badge.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
             [void]$content.Children.Add($badge)
+        }
+        if ($item.plannedDate) {
+            $plannedLabel = [Windows.Controls.TextBlock]::new()
+            $plannedLabel.Text = '예정 ' + $item.plannedDate
+            $plannedLabel.Foreground = $importantColor
+            $plannedLabel.FontSize = 11
+            $plannedLabel.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+            [void]$content.Children.Add($plannedLabel)
         }
         if ($item.dueUtc) {
             $due = [DateTimeOffset]::Parse([string]$item.dueUtc).ToLocalTime()
@@ -536,11 +586,11 @@ function New-TaskDetailsWindow($Item) {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="할 일 상세" Width="520" MinHeight="340" SizeToContent="Height" WindowStartupLocation="CenterOwner" WindowStyle="None"
         ResizeMode="NoResize" AllowsTransparency="True" ShowInTaskbar="False" UseLayoutRounding="True"
-        FontFamily="Segoe UI, Malgun Gothic" FontSize="13" Background="Transparent" Foreground="#223C35">
+        FontFamily="Segoe UI, Malgun Gothic" FontSize="13" Background="Transparent" Foreground="#303138">
     <Window.Resources>
         <Style TargetType="Button">
-            <Setter Property="Foreground" Value="#214D41"/>
-            <Setter Property="Background" Value="#E7F0EC"/>
+            <Setter Property="Foreground" Value="#505C99"/>
+            <Setter Property="Background" Value="#F4F4F2"/>
             <Setter Property="MinHeight" Value="29"/>
             <Setter Property="Padding" Value="9,4"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -559,58 +609,58 @@ function New-TaskDetailsWindow($Item) {
             </Setter>
         </Style>
         <Style TargetType="TextBox">
-            <Setter Property="Foreground" Value="#223C35"/>
-            <Setter Property="Background" Value="#F7FAF9"/>
-            <Setter Property="BorderBrush" Value="#DCE8E2"/>
+            <Setter Property="Foreground" Value="#303138"/>
+            <Setter Property="Background" Value="#FAFAF8"/>
+            <Setter Property="BorderBrush" Value="#E2E2DF"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
     </Window.Resources>
-    <Border Background="#FAFCFB" BorderBrush="#D4E2DB" BorderThickness="1" CornerRadius="18">
+    <Border x:Name="Paper" BorderBrush="#E5E4DF" BorderThickness="1" CornerRadius="16">
         <Grid Margin="18,14,18,15">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <DockPanel Margin="0,0,0,12">
                 <Button x:Name="DetailClose" DockPanel.Dock="Right" Content="×" Width="29" Padding="0" FontSize="17" VerticalAlignment="Top" AutomationProperties.Name="상세 창 닫기"/>
                 <StackPanel x:Name="DetailHeader" Margin="0,0,10,0" Background="Transparent">
-                    <TextBlock Text="할 일 상세" Foreground="#537366" FontSize="12" FontWeight="SemiBold"/>
+                    <TextBlock Text="할 일 상세" Foreground="#666872" FontSize="12" FontWeight="SemiBold"/>
                     <TextBlock x:Name="DetailTitle" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="58" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                 </StackPanel>
             </DockPanel>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
-                    <Border Background="White" BorderBrush="#DFEBE5" BorderThickness="1" CornerRadius="12" Padding="11" Margin="0,0,0,9">
+                    <Border Background="White" BorderBrush="#EFEFEB" BorderThickness="1" CornerRadius="7" Padding="11" Margin="0,0,0,9">
                         <StackPanel>
                             <TextBlock Text="메모" FontWeight="SemiBold" Margin="0,0,0,6"/>
                             <Grid>
                                 <TextBox x:Name="DetailNotes" MinHeight="84" MaxHeight="155" MaxLength="10000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8,6" AutomationProperties.Name="할 일 메모"/>
-                                <TextBlock Text="기억할 내용이나 참고 링크를 적어 둬." Margin="10,8" Foreground="#677C74" IsHitTestVisible="False">
+                                <TextBlock Text="기억할 내용이나 참고 링크를 적어 둬." Margin="10,8" Foreground="#73747B" IsHitTestVisible="False">
                                     <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DetailNotes}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
                                 </TextBlock>
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <Border Background="White" BorderBrush="#DFEBE5" BorderThickness="1" CornerRadius="12" Padding="11">
+                    <Border Background="White" BorderBrush="#EFEFEB" BorderThickness="1" CornerRadius="7" Padding="11">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,8">
                                 <Button x:Name="DetailAddStep" DockPanel.Dock="Right" Content="+ 단계 추가"/>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="작업 단계" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <Border Background="#E7F2EC" CornerRadius="6" Padding="7,2" Margin="8,0,0,0">
-                                        <TextBlock x:Name="DetailProgress" Foreground="#276651" FontSize="11"/>
+                                    <Border Background="#F1F3FD" CornerRadius="6" Padding="7,2" Margin="8,0,0,0">
+                                        <TextBlock x:Name="DetailProgress" Foreground="#505C99" FontSize="11"/>
                                     </Border>
                                 </StackPanel>
                             </DockPanel>
                             <StackPanel x:Name="DetailSteps"/>
-                            <Border x:Name="DetailEmptySteps" Background="#F2F7F4" CornerRadius="8" Padding="10,9">
-                                <TextBlock Text="첫 단계를 추가하고, 끝낸 단계에 체크해 봐." Foreground="#567167" TextWrapping="Wrap"/>
+                            <Border x:Name="DetailEmptySteps" Background="#FAFAF8" CornerRadius="8" Padding="10,9">
+                                <TextBlock Text="첫 단계를 추가하고, 끝낸 단계에 체크해 봐." Foreground="#666872" TextWrapping="Wrap"/>
                             </Border>
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
             <DockPanel Grid.Row="2" Margin="0,12,0,0">
-                <Button x:Name="DetailSave" DockPanel.Dock="Right" Content="저장" Background="#206650" Foreground="White" FontWeight="SemiBold" Padding="17,5" Margin="6,0,0,0"/>
+                <Button x:Name="DetailSave" DockPanel.Dock="Right" Content="저장" Background="#E9EDFF" Foreground="#46589E" FontWeight="SemiBold" Padding="17,5" Margin="6,0,0,0"/>
                 <Button DockPanel.Dock="Right" Content="취소" Padding="15,5" IsCancel="True"/>
-                <TextBlock x:Name="DetailStatus" Foreground="#925310" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailStatus" Foreground="#AA5743" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
         </Grid>
     </Border>
@@ -621,7 +671,7 @@ function New-TaskDetailsWindow($Item) {
     $dialog.MaxHeight = [Math]::Min(580, $area.Height)
     $dialog.MinHeight = [Math]::Min($dialog.MinHeight, $dialog.MaxHeight)
     $dialog.Tag = $Item.id
-    $dialog.FindName('DetailTitle').Text = $Item.title
+    $dialog.FindName('DetailTitle').Text = Get-TaskDisplayTitle $Item.title
     $dialog.FindName('DetailNotes').Text = [string]$Item.notes
     $panel = $dialog.FindName('DetailSteps')
     $panel.Tag = @{ Progress = $dialog.FindName('DetailProgress'); Empty = $dialog.FindName('DetailEmptySteps') }
@@ -678,7 +728,7 @@ function Check-TaskReminders {
     )
     try { Save-Tasks $next } catch { $taskStatus.Text = '알림 상태를 저장하지 못했어.'; return }
     $taskStatus.Text = '오, 할 일 시간 됐고~ ' + (($due | ForEach-Object title) -join ', ')
-    $tabs.SelectedIndex = 1
+    $tabs.SelectedItem = $scheduleTab
     if (-not $chat.IsVisible) { Show-Chat $false }
     [Media.SystemSounds]::Asterisk.Play()
 }
