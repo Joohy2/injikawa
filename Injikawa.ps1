@@ -65,10 +65,20 @@ $pet = New-Window @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="인직카와" Width="144" Height="144" WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False" ShowActivated="False">
+    <Grid>
     <Image x:Name="PetImage" Margin="2" Stretch="Uniform" Cursor="Hand" ToolTip="클릭하면 대화 · 드래그해서 이동"
            AutomationProperties.Name="인직카와 캐릭터" RenderOptions.BitmapScalingMode="HighQuality">
         <Image.RenderTransform><TranslateTransform/></Image.RenderTransform>
     </Image>
+    <Button x:Name="PetCountdown" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Focusable="False" Cursor="Hand"
+            FontSize="12" FontWeight="SemiBold" Foreground="#46589E" Background="#FFFEFB" Margin="0,0,0,1">
+        <Button.Template><ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="#DADFED" Padding="8,2" CornerRadius="11">
+                <ContentPresenter HorizontalAlignment="Center"/>
+            </Border>
+        </ControlTemplate></Button.Template>
+    </Button>
+    </Grid>
 </Window>
 '@
 $chat = New-Window @'
@@ -388,6 +398,20 @@ $chat = New-Window @'
                             <Button x:Name="ResetCharacter" Content="기본 캐릭터" Margin="0,0,0,6"/>
                         </WrapPanel>
                         <TextBlock x:Name="CharacterStatus" Foreground="#666872" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Border x:Name="FocusSettings" Background="White" CornerRadius="8" Padding="11" Margin="0,0,0,14">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <Button x:Name="ApplyFocusTimes" DockPanel.Dock="Right" Content="저장" Background="#E9EDFF" Foreground="#46589E" FontSize="12" Padding="9,4"/>
+                                    <TextBlock Text="뽀모도로 시간 (분)" Foreground="#303138" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <UniformGrid Columns="3" TextBlock.FontSize="12">
+                                    <StackPanel Margin="0,0,6,0"><TextBlock Text="집중"/><TextBox x:Name="FocusMinutes" MaxLength="2" Padding="5,3" Margin="0,4,0,0" AutomationProperties.Name="집중 시간(분)"/></StackPanel>
+                                    <StackPanel Margin="0,0,6,0"><TextBlock Text="짧은 휴식"/><TextBox x:Name="ShortMinutes" MaxLength="2" Padding="5,3" Margin="0,4,0,0" AutomationProperties.Name="짧은 휴식(분)"/></StackPanel>
+                                    <StackPanel><TextBlock Text="긴 휴식"/><TextBox x:Name="LongMinutes" MaxLength="2" Padding="5,3" Margin="0,4,0,0" AutomationProperties.Name="긴 휴식(분)"/></StackPanel>
+                                </UniformGrid>
+                                <TextBlock x:Name="FocusFeedback" FontSize="12" Foreground="#666872" TextWrapping="Wrap" Margin="0,7,0,0" Text="집중 4회를 마치면 긴 휴식으로 넘어가요."/>
+                            </StackPanel>
+                        </Border>
                         <TextBlock Text="글자 크기" FontWeight="SemiBold" Margin="0,0,0,6"/>
                         <ComboBox Style="{StaticResource InjikawaProvider}" Height="32" x:Name="FontChoice" Width="150" HorizontalAlignment="Left" AutomationProperties.Name="글자 크기" Margin="0,0,0,15">
                             <ComboBoxItem Content="작게" Tag="12"/><ComboBoxItem Content="보통" Tag="14"/><ComboBoxItem Content="크게" Tag="16"/><ComboBoxItem Content="아주 크게" Tag="18"/>
@@ -624,6 +648,8 @@ $chat.FindName('CloseChat').Add_Click({ $chat.Hide() })
 . (Join-Path $PSScriptRoot 'WindowsControls.ps1')
 . (Join-Path $PSScriptRoot 'CodexBridge.ps1')
 . (Join-Path $PSScriptRoot 'Schedule.ps1')
+. (Join-Path $PSScriptRoot 'GoogleCalendar.ps1')
+. (Join-Path $PSScriptRoot 'Pomodoro.ps1')
 $openCodexThread.Add_Click({ Open-CodexConversation })
 $chat.Add_PreviewKeyDown({ param($sender, $event) if ($event.Key -eq 'Escape') { $event.Handled = $true; $chat.Hide() } })
 $chat.Add_Closing({ param($sender, $event) if (-not $script:closing) { $event.Cancel = $true; $chat.Hide() } })

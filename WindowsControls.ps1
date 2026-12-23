@@ -83,6 +83,7 @@ $script:chatExpanded = $false
 $script:plannerWidth = 0.0
 $script:plannerHeight = 0.0
 $script:summaryOrder = @()
+$script:pomodoroMinutes = @(25,5,15)
 $script:changingWindowChoice = $false
 $fontChoice.SelectedIndex = 1
 $petChoice.SelectedIndex = 1
@@ -101,6 +102,10 @@ if ([IO.File]::Exists($settingsPath)) {
             $windowChoice.SelectedIndex = 3
         }
         $script:summaryOrder = @($settings.summaryOrder)
+        if (@($settings.pomodoroMinutes).Count -eq 3 -and
+            @($settings.pomodoroMinutes | Where-Object { [string]$_ -match '^[1-9][0-9]?$' }).Count -eq 3) {
+            $script:pomodoroMinutes = [int[]]$settings.pomodoroMinutes
+        }
         if ($settings.plannerWidth -ge 320 -and $settings.plannerHeight -ge 300) {
             $script:plannerWidth = [double]$settings.plannerWidth
             $script:plannerHeight = [double]$settings.plannerHeight
@@ -365,7 +370,7 @@ function Apply-Appearance {
     }
 }
 
-function Save-Appearance {
+function Save-Appearance([switch]$ReportResult) {
     $cfg = @{
         font = $fontChoice.SelectedIndex
         pet = $petChoice.SelectedIndex
@@ -373,6 +378,7 @@ function Save-Appearance {
         plannerWidth = $script:plannerWidth
         plannerHeight = $script:plannerHeight
         summaryOrder = $script:summaryOrder
+        pomodoroMinutes = $script:pomodoroMinutes
         width = $script:chatWidth
         height = $script:chatHeight
         provider = $providerChoice.SelectedItem.Tag
@@ -380,7 +386,11 @@ function Save-Appearance {
         useCustomCharacterImage = $script:useCustomCharacterImage
     } | ConvertTo-Json -Compress
     try { [IO.File]::WriteAllText($settingsPath, $cfg, [Text.UTF8Encoding]::new($false)) }
-    catch { $chat.FindName('ShortcutStatus').Text = '크기를 적용했어. 다음 실행에 쓸 설정은 저장하지 못했어.' }
+    catch {
+        if ($ReportResult) { return $false }
+        $chat.FindName('ShortcutStatus').Text = '설정을 적용했어. 다음 실행에 쓸 설정은 저장하지 못했어.'
+    }
+    if ($ReportResult) { return $true }
 }
 
 function Save-CustomChatSize {

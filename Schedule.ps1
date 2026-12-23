@@ -34,6 +34,9 @@ function Save-Schedule($Data) {
 }
 
 function Get-ScheduleEntries {
+    if ($googleSync -and $googleSwitch.IsChecked -and $googleSync.Month -eq $script:scheduleMonth) {
+        foreach ($external in $googleSync.Events) { $external }
+    }
     foreach ($entry in $script:scheduleData.events) {
         if ($entry) { $entry }
     }
@@ -65,6 +68,7 @@ function Get-ScheduleEntries {
 
 function Get-ScheduleAccent([string]$Kind) {
     switch ($Kind) {
+        'google' { return '#4A88E7' }
         'meeting' { return '#B59AD6' }
         'important' { return '#F18B71' }
         'task' { return '#8C9EDA' }
@@ -83,6 +87,10 @@ function New-ScheduleLabel([string]$Text, [string]$Color, [double]$Size) {
 }
 
 function Show-ScheduleEntry($Entry) {
+    if ($Entry.google) {
+        try { Open-GoogleEvent $Entry } catch { Set-GoogleStatus '브라우저를 열 수 없어.' }
+        return
+    }
     if ($Entry.task) {
         Open-TaskDetails $Entry.id
     } else { Show-ScheduleEditor $Entry }
@@ -146,7 +154,7 @@ function Render-ScheduleList($Panel, [object[]]$Entries, [string]$Empty, [switch
         $button.Style = $scheduleView.Resources['ScheduleEntryButton']
         $button.Content = $row
         $button.Tag = $entry
-        $button.ToolTip = "$when $($entry.title)"
+        $button.ToolTip = if ($entry.google) { "Google 캘린더에서 열기 · $when $($entry.title)" } else { "$when $($entry.title)" }
         $button.Background = [Windows.Media.Brushes]::Transparent
         $button.BorderThickness = [Windows.Thickness]::new(0,0,0,1)
         $button.BorderBrush = $scheduleBrush.ConvertFromString('#F0F0EF')
@@ -230,7 +238,7 @@ function Render-Schedule {
             if ($entry.done) { $text.TextDecorations = [Windows.TextDecorations]::Strikethrough }
             $chip.Content = $text
             $chip.Tag = @{ Entry = $entry; Day = $day }
-            $chip.ToolTip = $entry.title
+            $chip.ToolTip = if ($entry.google) { "Google 캘린더에서 열기 · $($entry.time) $($entry.title)" } else { $entry.title }
             Add-TaskCalendarMenu $chip $entry
             $chip.Add_Click({
                 param($chip, $event)
@@ -275,7 +283,7 @@ function Render-Schedule {
     }
     $important = @($upcoming | Where-Object kind -eq 'important') + @($taskAlerts | Where-Object { $_ })
     Render-ScheduleList ($scheduleView.FindName('ScheduleImportant')) @($important | Sort-Object date, time | Select-Object -First 4) '예정된 중요 알림이 없어.' -IncludeDate
-    Render-ScheduleList ($scheduleView.FindName('ScheduleMeetings')) @($upcoming | Where-Object kind -eq 'meeting' | Select-Object -First 4) '예정된 회의가 없어.' -IncludeDate
+    Render-ScheduleList ($scheduleView.FindName('ScheduleMeetings')) @($upcoming | Where-Object { $_.kind -eq 'meeting' -or $_.meeting } | Select-Object -First 4) '예정된 회의가 없어.' -IncludeDate
     $goal = $script:scheduleData.goal
     $scheduleView.FindName('GoalName').Text = if ($goal) { $goal.title } else { '목표를 설정해 봐.' }
     $scheduleView.FindName('GoalPercent').Text = if ($goal) { "$($goal.percent)%" } else { '—' }
@@ -285,6 +293,7 @@ function Render-Schedule {
 function Set-ScheduleDay([DateTime]$Day) {
     $script:scheduleDay = $Day.Date
     $script:scheduleMonth = $Day.Date.AddDays(1 - $Day.Day)
+    if ($googleSync -and $googleSync.Month -ne $script:scheduleMonth) { Reset-GoogleView }
     Render-Schedule
 }
 
@@ -374,7 +383,7 @@ function Initialize-SummaryStrip {
 
 function Get-ScheduleCapacity([int]$Weeks) {
     if (-not $script:scheduleWide) { return 1 }
-    $rowHeight = ($scheduleView.FindName('MainRow').Height.Value - 96) / [Math]::Max(1, $Weeks)
+    $rowHeight = ($scheduleView.FindName('MainRow').Height.Value - 128) / [Math]::Max(1, $Weeks)
     return [Math]::Max(1, [int][Math]::Floor(($rowHeight - 31) / 18))
 }
 
@@ -384,7 +393,7 @@ function Set-ScheduleLayout([double]$Width) {
     $strip.Columns = if ($wide) { 4 } elseif ($Width -ge 475) { 2 } else { 1 }
     $strip.Height = 106 * (4 / $strip.Columns)
     $height = $scheduleView.ActualHeight
-    $scheduleView.FindName('MainRow').Height = [Windows.GridLength]::new($(if ($wide) { [Math]::Max(450.0, $height - 120) } else { [Math]::Max(280.0,[Math]::Min(400.0,$height * 0.5)) }))
+    $scheduleView.FindName('MainRow').Height = [Windows.GridLength]::new($(if ($wide) { [Math]::Max(460.0, $height - 120) } else { [Math]::Max(364.0,[Math]::Min(450.0,$height * 0.56)) }))
     if ($wide) { $scheduleView.FindName('AsideColumn').Width = [Windows.GridLength]::new([Math]::Min(425.0, [Math]::Max(320.0, $Width * 0.34))) }
     $bucket = Get-ScheduleCapacity $scheduleView.FindName('ScheduleCells').Rows
     if ($script:scheduleWide -eq $wide -and $script:scheduleLayoutReady -and $bucket -eq $script:scheduleBucket) { return }
@@ -397,7 +406,7 @@ function Set-ScheduleLayout([double]$Width) {
     [Windows.Controls.Grid]::SetColumn($calendar, [int]$wide)
     [Windows.Controls.Grid]::SetRow($calendar, [int](-not $wide))
     $calendar.Margin = if ($wide) { [Windows.Thickness]::new(12, 0, 0, 0) } else { [Windows.Thickness]::new(0, 12, 0, 0) }
-    $calendar.MinHeight = if ($wide) { 0 } else { 396 }
+    $calendar.MinHeight = if ($wide) { 0 } else { 428 }
     Render-Schedule
 }
 
@@ -445,6 +454,33 @@ function New-ScheduleEditor($Entry, [switch]$Goal, $Task) {
             Render-Schedule
             $window.DialogResult = $true
         } catch { $window.FindName('EditorError').Text = $_.Exception.Message }
+    })
+    $googleDraft = $dialog.FindName('EditorGoogle')
+    if (-not ($Entry -or $Goal -or $Task)) {
+        $googleDraft.Visibility = 'Visible'
+        $dialog.FindName('EditorSave').Content = 'PC에 저장'
+    }
+    $googleDraft.Add_Click({
+        param($button,$event)
+        $window = [Windows.Window]::GetWindow($button)
+        $day = $window.FindName('EditorDate').SelectedDate
+        $time = $window.FindName('EditorTime').Text.Trim()
+        $name = $window.FindName('EditorTitle').Text.Trim()
+        $notes = $window.FindName('EditorNotes').Text
+        if (-not $day -or -not $name) { $window.FindName('EditorError').Text = '제목과 날짜를 확인해 줘.'; return }
+        if ($time -and $time -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$') { $window.FindName('EditorError').Text = '시간은 09:30처럼 적어 줘.'; return }
+        try {
+            $url = Get-GoogleDraftUrl $day $time $name $notes
+            if ($url.Length -gt 2000) { $window.FindName('EditorError').Text = '메모를 조금 줄인 뒤 다시 시도해 줘.'; return }
+            Start-Process -FilePath $url
+            Set-ScheduleDay $day
+            if ($googleSwitch.IsChecked) {
+                $googleSync.Next = [datetime]::UtcNow.AddMinutes(1)
+                Set-GoogleStatus 'Google에서 저장 후 새로고침'
+            }
+            $window.DialogResult = $true
+            $chat.Hide()
+        } catch { $window.FindName('EditorError').Text = '브라우저를 열 수 없어.' }
     })
     $dialog.FindName('EditorSave').Add_Click({
         param($button, $event)
@@ -561,6 +597,7 @@ $scheduleEditorMarkup = @'
     </Border>
     <TextBlock x:Name="EditorError" Foreground="#963B31" TextWrapping="Wrap"/>
     <DockPanel Margin="0,11,0,0">
+      <Button x:Name="EditorGoogle" Visibility="Collapsed" DockPanel.Dock="Left" Content="Google에서 계속 ↗" Foreground="#305FA8" Background="#EDF4FF" Padding="9,5" ToolTip="제목·날짜·시간·메모를 Google 캘린더로 보내요. 브라우저에서 저장하면 등록돼요."/>
       <Button x:Name="EditorDelete" DockPanel.Dock="Left" Content="삭제" Padding="9,5"/>
       <Button x:Name="EditorSave" DockPanel.Dock="Right" Content="저장" Background="#E9EDFF" Foreground="#46589E" Padding="12,5" IsDefault="True"/>
       <Button DockPanel.Dock="Right" Content="취소" Padding="12,5" IsCancel="True" Margin="0,0,5,0"/>
@@ -609,6 +646,7 @@ $scheduleView = [Windows.Markup.XamlReader]::Parse(@'
             <Button DockPanel.Dock="Right" x:Name="UnplannedOnly" Background="#F0F2FC" Foreground="#535F9F" Content="날짜 미지정" FontSize="12" Padding="10,4" ToolTip="날짜 없는 할 일만 보기"/>
             <TextBlock Text="할 일" Foreground="#292A32" FontWeight="Bold" FontSize="19" VerticalAlignment="Center"/>
           </DockPanel>
+          <Border DockPanel.Dock="Top" x:Name="PomodoroHost" Margin="0,0,0,9"/>
           <Border x:Name="PlannerTaskHost"/>
         </DockPanel>
       </Border>
@@ -620,6 +658,13 @@ $scheduleView = [Windows.Markup.XamlReader]::Parse(@'
             <Button x:Name="SchedulePrevious" DockPanel.Dock="Left" Content="‹" FontSize="18" Padding="7,0" Margin="4,0,0,0" AutomationProperties.Name="이전 달"/>
             <Button x:Name="ScheduleNext" DockPanel.Dock="Left" Content="›" FontSize="18" Padding="7,0" Margin="2,0,0,0" AutomationProperties.Name="다음 달"/>
             <TextBlock x:Name="ScheduleMonth" FontSize="19" FontWeight="Bold" Foreground="#303138" Margin="10,0,4,0" VerticalAlignment="Center"/>
+          </DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="3,0,2,7" Height="25">
+            <CheckBox x:Name="GoogleSwitch" DockPanel.Dock="Left" VerticalAlignment="Center" Cursor="Hand" FontSize="12" Foreground="#305FA8" Content="Google 캘린더" ToolTip="Codex에 연결된 기본 캘린더와 공휴일을 표시해요. 체크를 끄면 이 위젯에서 조회를 중단해요."/>
+            <Button x:Name="GoogleRefresh" DockPanel.Dock="Right" AutomationProperties.Name="Google 캘린더 새로고침" ToolTip="Google 캘린더 새로고침" Padding="7,4" Background="#EDF4FF">
+              <Path Data="M12,5 A5.5,5.5 0 1 0 12,9 M12,1 L12,5 L8,5" Stroke="#3866A8" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+            </Button>
+            <TextBlock x:Name="GoogleStatus" Margin="9,0" VerticalAlignment="Center" Foreground="#676C78" FontSize="11" FontWeight="Normal" TextTrimming="CharacterEllipsis"/>
           </DockPanel>
           <Border DockPanel.Dock="Top" Background="#FAFAF8" CornerRadius="6" Padding="0,4" Margin="0,0,0,4">
           <UniformGrid Columns="7" TextBlock.TextAlignment="Center" TextBlock.Foreground="#666872" TextBlock.FontSize="11">

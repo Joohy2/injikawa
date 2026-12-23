@@ -14,7 +14,7 @@ internal static class InjikawaLauncher
     private const string WidgetMutex = @"Local\Injikawa.Desktop";
     private static readonly string[] Payload = {
         "Injikawa.ps1", "LocalModel.ps1", "Tasks.ps1", "ChatTasks.ps1",
-        "WindowsControls.ps1", "CodexBridge.ps1", "Schedule.ps1"
+        "WindowsControls.ps1", "CodexBridge.ps1", "Schedule.ps1", "Pomodoro.ps1", "GoogleCalendar.ps1"
     };
 
     [STAThread]
